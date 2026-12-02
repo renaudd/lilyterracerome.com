@@ -182,17 +182,74 @@ const INITIAL_DB = {
     emailOutbox: []
 };
 
+// Safe Deep-Clone & Normalization Helpers
+function clonePortalData(data) {
+    return JSON.parse(JSON.stringify(data));
+}
+
+function toArray(val) {
+    if (Array.isArray(val)) return val.filter(Boolean);
+    if (val && typeof val === 'object') return Object.values(val).filter(Boolean);
+    return [];
+}
+
+function createEmptyDB() {
+    return {
+        users: [],
+        pendingMembers: [],
+        events: [],
+        guestbook: [],
+        emailOutbox: []
+    };
+}
+
+function normalizePortalDB(raw) {
+    if (!raw || typeof raw !== 'object') return createEmptyDB();
+    return {
+        users: toArray(raw.users),
+        pendingMembers: toArray(raw.pendingMembers),
+        events: toArray(raw.events),
+        guestbook: toArray(raw.guestbook),
+        emailOutbox: toArray(raw.emailOutbox)
+    };
+}
+
 // Firebase Realtime Cloud Synchronization Layer
 const PortalFirebase = {
     dbRef: null,
     isInitialized: false,
+    hasSyncedFromCloud: false,
     initPromise: null,
+    initialSyncPromise: null,
+    _resolveInitialSync: null,
+
+    isConfigured() {
+        return (
+            typeof firebase !== 'undefined' &&
+            typeof firebaseConfig !== 'undefined' &&
+            Boolean(firebaseConfig.apiKey) &&
+            firebaseConfig.apiKey !== 'YOUR_API_KEY'
+        );
+    },
 
     init() {
         if (this.initPromise) return this.initPromise;
-        if (typeof firebase === 'undefined' || typeof firebaseConfig === 'undefined' || !firebaseConfig.apiKey || firebaseConfig.apiKey === 'YOUR_API_KEY') {
-            return Promise.resolve();
+        if (!this.isConfigured()) {
+            return Promise.resolve(false);
         }
+
+        this.initialSyncPromise = new Promise((resolve) => {
+            this._resolveInitialSync = resolve;
+        });
+
+        const finishInitialSync = (synced) => {
+            if (synced) this.hasSyncedFromCloud = true;
+            if (this._resolveInitialSync) {
+                const resolve = this._resolveInitialSync;
+                this._resolveInitialSync = null;
+                resolve(synced);
+            }
+        };
 
         this.initPromise = (async () => {
             try {
@@ -216,42 +273,91 @@ const PortalFirebase = {
                 this.dbRef = firebase.database().ref('roma_portal_db');
                 this.isInitialized = true;
 
+                let seedAttempted = false;
+
                 // Real-time multi-device sync listener
                 this.dbRef.on('value', (snapshot) => {
                     const cloudData = snapshot.val();
                     if (cloudData && typeof cloudData === 'object') {
-                        if (!cloudData.users) cloudData.users = INITIAL_DB.users;
-                        if (!cloudData.pendingMembers) cloudData.pendingMembers = [];
-                        if (!cloudData.events) cloudData.events = [];
-                        if (!cloudData.guestbook) cloudData.guestbook = [];
-                        if (!cloudData.emailOutbox) cloudData.emailOutbox = [];
+                        const normalized = normalizePortalDB(cloudData);
+                        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+                        finishInitialSync(true);
 
-                        localStorage.setItem(STORAGE_KEY, JSON.stringify(cloudData));
                         if (typeof window.onPortalCloudSync === 'function') {
-                            window.onPortalCloudSync(cloudData);
+                            window.onPortalCloudSync(normalized);
                         }
-                    } else {
-                        // If cloud database is empty, seed it with initial database
-                        this.dbRef.set(INITIAL_DB).catch(err => {
-                            console.warn('[FIREBASE] Initial seed write warning:', err);
+                    } else if (!seedAttempted) {
+                        // Only seed if the server database is genuinely empty (atomic server-side check)
+                        seedAttempted = true;
+                        this.dbRef.transaction((currentData) => {
+                            if (currentData === null) {
+                                return clonePortalData(INITIAL_DB);
+                            }
+                            return; // Abort transaction if data already exists on server
+                        }).then((result) => {
+                            const val = result && result.snapshot ? result.snapshot.val() : null;
+                            if (val && typeof val === 'object') {
+                                const normalized = normalizePortalDB(val);
+                                localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+                                finishInitialSync(true);
+                                if (typeof window.onPortalCloudSync === 'function') {
+                                    window.onPortalCloudSync(normalized);
+                                }
+                            } else {
+                                finishInitialSync(false);
+                            }
+                        }).catch((err) => {
+                            console.warn('[FIREBASE] Initial seed transaction warning:', err);
+                            finishInitialSync(false);
                         });
                     }
                 }, (error) => {
-                    console.warn('[FIREBASE] Realtime listener permission or sync warning (using local storage):', error);
+                    console.warn('[FIREBASE] Realtime listener permission or sync warning:', error);
+                    finishInitialSync(false);
                 });
                 console.log('%c[FIREBASE] Realtime Cloud Database Connected & Synced', 'color: #28a745; font-weight: bold;');
+                return true;
             } catch (e) {
-                console.warn('[FIREBASE] Cloud initialization warning (using local storage fallback):', e);
+                console.warn('[FIREBASE] Cloud initialization warning:', e);
+                finishInitialSync(false);
+                return false;
             }
         })();
 
         return this.initPromise;
     },
 
+    async ensureSynced(timeoutMs = 10000) {
+        if (!this.isConfigured()) return true;
+        if (this.hasSyncedFromCloud) return true;
+
+        this.init();
+        if (!this.initialSyncPromise) return this.hasSyncedFromCloud;
+
+        let timerId;
+        const timeoutPromise = new Promise((resolve) => {
+            timerId = setTimeout(() => resolve(false), timeoutMs);
+        });
+
+        const result = await Promise.race([this.initialSyncPromise, timeoutPromise]);
+        clearTimeout(timerId);
+        return Boolean(result && this.hasSyncedFromCloud);
+    },
+
     async syncToCloud(db) {
-        if (!this.isInitialized) {
-            await this.init();
+        if (!this.isConfigured()) return;
+
+        // CRITICAL: Never write to Firebase before initial cloud sync has succeeded.
+        if (!this.hasSyncedFromCloud) {
+            console.error('[FIREBASE] Refusing to overwrite cloud database before initial sync completes.');
+            return;
         }
+
+        if (!db || !Array.isArray(db.users) || db.users.length === 0) {
+            console.error('[FIREBASE] Refusing to sync empty or invalid users database to cloud.');
+            return;
+        }
+
         if (this.dbRef) {
             try {
                 await this.dbRef.set(db);
@@ -270,64 +376,46 @@ if (typeof document !== 'undefined') {
     }
 }
 
-// Database Access & Auto-Repair
+// Database Access (Strictly read-only on get; guarded writes on save)
 const PortalDB = {
     get() {
         try {
             const data = localStorage.getItem(STORAGE_KEY);
             if (!data) {
-                this.save(INITIAL_DB);
-                return INITIAL_DB;
+                // Never seed or push INITIAL_DB during a read.
+                return PortalFirebase.isConfigured() ? createEmptyDB() : clonePortalData(INITIAL_DB);
             }
             const parsed = JSON.parse(data);
-            
-            // Ensure pendingMembers and emailOutbox arrays exist
-            if (!parsed.pendingMembers) parsed.pendingMembers = [];
-            if (!parsed.emailOutbox) parsed.emailOutbox = [];
-
-            // Auto-repair legacy hashes or plaintext passwords for seed users
-            let upgraded = false;
-            if (parsed.users) {
-                parsed.users.forEach(u => {
-                    if (u.salt === SEED_SALT && u.passwordHash !== SEED_PASSWORD_HASH) {
-                        u.passwordHash = SEED_PASSWORD_HASH;
-                        upgraded = true;
-                    }
-                    if (u.password && !u.passwordHash) {
-                        u.salt = SEED_SALT;
-                        u.passwordHash = SEED_PASSWORD_HASH;
-                        delete u.password;
-                        upgraded = true;
-                    }
-                });
-            }
-            // Clear default sample guestbook posts if present
-            if (parsed.guestbook && parsed.guestbook.some(g => g.id === 'gb_1' || g.id === 'gb_2' || g.id === 'gb_3')) {
-                parsed.guestbook = parsed.guestbook.filter(g => g.id !== 'gb_1' && g.id !== 'gb_2' && g.id !== 'gb_3');
-                upgraded = true;
-            }
-
-            if (upgraded) this.save(parsed);
-
-            return parsed;
+            return normalizePortalDB(parsed);
         } catch (e) {
             console.error('Failed to read portal database', e);
-            return INITIAL_DB;
+            return PortalFirebase.isConfigured() ? createEmptyDB() : clonePortalData(INITIAL_DB);
         }
     },
 
     save(db) {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-            PortalFirebase.syncToCloud(db);
+            if (PortalFirebase.isConfigured() && !PortalFirebase.hasSyncedFromCloud) {
+                console.warn('[FIREBASE] Refusing save because initial cloud sync has not completed.');
+                return false;
+            }
+            const normalized = normalizePortalDB(db);
+            if (PortalFirebase.isConfigured() && normalized.users.length === 0) {
+                console.error('[FIREBASE] Refusing to save database with empty users list.');
+                return false;
+            }
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+            PortalFirebase.syncToCloud(normalized);
+            return true;
         } catch (e) {
             console.error('Failed to save portal database', e);
+            return false;
         }
     },
 
     reset() {
-        this.save(INITIAL_DB);
-        return INITIAL_DB;
+        localStorage.removeItem(STORAGE_KEY);
+        return PortalFirebase.isConfigured() ? createEmptyDB() : clonePortalData(INITIAL_DB);
     }
 };
 
@@ -630,6 +718,11 @@ const PortalAuth = {
     },
 
     async login(username, password, remember = true) {
+        const synced = await PortalFirebase.ensureSynced();
+        if (!synced) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please check your internet connection and try again.' };
+        }
+
         const db = PortalDB.get();
         const cleanUsername = username.trim().toLowerCase();
         const user = db.users.find(
@@ -640,18 +733,12 @@ const PortalAuth = {
             return { success: false, message: 'Invalid username or password' };
         }
 
-        // Verify password hash
+        // Verify password hash (only allow legacy fallback if hash still matches SEED_PASSWORD_HASH)
         const inputHash = await PortalCrypto.hashPassword(password, user.salt);
-        const isLegacyMatch = (user.salt === SEED_SALT && password === 'password');
+        const isLegacyMatch = (user.salt === SEED_SALT && user.passwordHash === SEED_PASSWORD_HASH && password === 'password');
 
         if (inputHash !== user.passwordHash && !isLegacyMatch) {
             return { success: false, message: 'Invalid username or password' };
-        }
-
-        // If matched via legacy fallback, update to correct hash
-        if (isLegacyMatch && user.passwordHash !== SEED_PASSWORD_HASH) {
-            user.passwordHash = SEED_PASSWORD_HASH;
-            PortalDB.save(db);
         }
 
         const safeUser = { ...user };
@@ -776,6 +863,9 @@ const PortalCalendar = {
     },
 
     async requestStay(userId, startDate, endDate, guestCount, notes) {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const user = db.users.find(u => u.id === userId);
         if (!user) return { success: false, message: 'Member not found' };
@@ -808,7 +898,9 @@ const PortalCalendar = {
         };
 
         db.events.push(newEvent);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to save stay request while cloud sync is pending. Please try again.' };
+        }
 
         // Send email notifications
         await PortalEmail.notifyAdminsOfStayRequest(user, newEvent);
@@ -817,6 +909,9 @@ const PortalCalendar = {
     },
 
     async requestStayModification(userId, eventId, newStartDate, newEndDate, newGuestCount, modNotes = '') {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const user = db.users.find(u => u.id === userId);
         if (!user) return { success: false, message: 'Member not found' };
@@ -857,7 +952,9 @@ const PortalCalendar = {
         evt.modificationNotes = modNotes || '';
         evt.modifiedAt = new Date().toISOString().replace('T', ' ').substring(0, 16);
 
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to save modification while cloud sync is pending. Please try again.' };
+        }
 
         // Send email notifications
         await PortalEmail.notifyModificationRequested(user, evt, oldDates, { startDate: newStartDate, endDate: newEndDate }, modNotes);
@@ -866,6 +963,9 @@ const PortalCalendar = {
     },
 
     async approveRequest(eventId, adminNotes = '') {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const evt = db.events.find(e => e.id === eventId);
         if (!evt) return { success: false, message: 'Request not found' };
@@ -873,7 +973,9 @@ const PortalCalendar = {
         evt.status = 'reserved';
         evt.isModification = false;
         evt.adminNotes = adminNotes || 'Approved by Admin';
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to save approval while cloud sync is pending. Please try again.' };
+        }
 
         // Find member and trigger email notification
         const member = db.users.find(u => u.id === evt.userId) || db.users.find(u => u.username === evt.username);
@@ -885,6 +987,9 @@ const PortalCalendar = {
     },
 
     async denyRequest(eventId, adminNotes = '') {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const evt = db.events.find(e => e.id === eventId);
         if (!evt) return { success: false, message: 'Request not found' };
@@ -896,11 +1001,15 @@ const PortalCalendar = {
             evt.status = 'reserved';
             evt.isModification = false;
             evt.adminNotes = 'Modification denied: ' + (adminNotes || 'Dates unavailable');
-            PortalDB.save(db);
+            if (!PortalDB.save(db)) {
+                return { success: false, message: 'Unable to save changes while cloud sync is pending. Please try again.' };
+            }
         } else {
             evt.status = 'denied';
             evt.adminNotes = adminNotes || 'Denied by Admin';
-            PortalDB.save(db);
+            if (!PortalDB.save(db)) {
+                return { success: false, message: 'Unable to save changes while cloud sync is pending. Please try again.' };
+            }
         }
 
         // Find member and trigger email notification
@@ -938,7 +1047,9 @@ const PortalCalendar = {
         };
 
         db.events.push(newEvent);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true, event: newEvent };
     },
 
@@ -948,11 +1059,16 @@ const PortalCalendar = {
         if (index === -1) return { success: false, message: 'Event not found' };
 
         db.events.splice(index, 1);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true };
     },
 
     async cancelStayByGuest(userId, eventId) {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const user = db.users.find(u => u.id === userId);
         const evt = db.events.find(e => e.id === eventId);
@@ -965,7 +1081,9 @@ const PortalCalendar = {
         const index = db.events.findIndex(e => e.id === eventId);
         if (index !== -1) {
             const removed = db.events.splice(index, 1)[0];
-            PortalDB.save(db);
+            if (!PortalDB.save(db)) {
+                return { success: false, message: 'Unable to cancel booking while cloud sync is pending. Please try again.' };
+            }
 
             const member = user || db.users.find(u => u.id === removed.userId || u.username === removed.username);
             await PortalEmail.notifyBookingCancelled(member, removed);
@@ -995,6 +1113,9 @@ const PortalMembers = {
 
     // Apply for membership via "Become a Regola" / "Apply for Membership"
     async apply(formData) {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please check your internet connection and try again.' };
+        }
         const db = PortalDB.get();
         const username = formData.username.trim().toLowerCase();
 
@@ -1029,7 +1150,9 @@ const PortalMembers = {
         };
 
         db.pendingMembers.push(application);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to submit application right now. Please try again.' };
+        }
 
         // Notify Admin and Co-Admins & Applicant
         await PortalEmail.notifyAdminsOfApplication(application);
@@ -1039,6 +1162,9 @@ const PortalMembers = {
 
     // Approve pending application
     async approvePending(appId) {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const idx = db.pendingMembers.findIndex(p => p.id === appId);
         if (idx === -1) return { success: false, message: 'Application not found' };
@@ -1059,7 +1185,9 @@ const PortalMembers = {
 
         db.users.push(newUser);
         db.pendingMembers.splice(idx, 1);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to save approval while cloud sync is pending. Please try again.' };
+        }
 
         // Send approval email to member
         await PortalEmail.notifyMemberApproved(newUser);
@@ -1074,12 +1202,17 @@ const PortalMembers = {
         if (idx === -1) return { success: false, message: 'Application not found' };
 
         db.pendingMembers.splice(idx, 1);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true };
     },
 
     // Direct add from Admin Dashboard
     async add(userData) {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const username = userData.username.trim().toLowerCase();
 
@@ -1105,7 +1238,9 @@ const PortalMembers = {
         };
 
         db.users.push(newUser);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to add member while cloud sync is pending. Please try again.' };
+        }
         return { success: true, user: newUser };
     },
 
@@ -1120,7 +1255,9 @@ const PortalMembers = {
         if (updates.phone !== undefined) user.phone = updates.phone.trim();
         if (updates.notes !== undefined) user.notes = updates.notes;
 
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
 
         // Update active session if updating self
         const current = PortalAuth.getCurrentUser();
@@ -1139,6 +1276,9 @@ const PortalMembers = {
 
     // Secure password change
     async changePassword(userId, currentPassword, newPassword) {
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
         const db = PortalDB.get();
         const user = db.users.find(u => u.id === userId);
         if (!user) return { success: false, message: 'User not found' };
@@ -1149,7 +1289,7 @@ const PortalMembers = {
 
         // Verify current password
         const currentHash = await PortalCrypto.hashPassword(currentPassword, user.salt);
-        const isLegacyMatch = (user.salt === SEED_SALT && currentPassword === 'password');
+        const isLegacyMatch = (user.salt === SEED_SALT && user.passwordHash === SEED_PASSWORD_HASH && currentPassword === 'password');
 
         if (currentHash !== user.passwordHash && !isLegacyMatch) {
             return { success: false, message: 'Current password does not match.' };
@@ -1159,7 +1299,9 @@ const PortalMembers = {
         user.salt = PortalCrypto.generateSalt();
         user.passwordHash = await PortalCrypto.hashPassword(newPassword, user.salt);
 
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to update password while cloud sync is pending. Please try again.' };
+        }
         return { success: true, message: 'Password updated successfully!' };
     },
 
@@ -1171,7 +1313,9 @@ const PortalMembers = {
         if (user.role === 'admin') return { success: false, message: 'User is already primary admin' };
 
         user.role = 'co-admin';
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true, user };
     },
 
@@ -1182,7 +1326,9 @@ const PortalMembers = {
         if (user.role === 'admin') return { success: false, message: 'The primary Admin cannot be demoted or removed.' };
 
         user.role = 'member';
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true, user };
     },
 
@@ -1198,7 +1344,9 @@ const PortalMembers = {
         newAdmin.role = 'admin';
         oldAdmin.role = 'co-admin';
 
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
 
         // Update session if needed
         const current = PortalAuth.getCurrentUser();
@@ -1219,7 +1367,9 @@ const PortalMembers = {
         }
 
         db.users.splice(index, 1);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true };
     }
 };
@@ -1252,7 +1402,9 @@ const PortalGuestbook = {
         };
 
         db.guestbook.unshift(entry);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true, entry };
     },
 
@@ -1262,7 +1414,9 @@ const PortalGuestbook = {
         if (index === -1) return { success: false, message: 'Entry not found' };
 
         db.guestbook.splice(index, 1);
-        PortalDB.save(db);
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Still syncing with cloud database. Please try again in a moment.' };
+        }
         return { success: true };
     }
 };
