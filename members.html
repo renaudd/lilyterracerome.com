@@ -700,6 +700,62 @@
             cursor: default;
         }
 
+        /* Calendar Date Range Admin Tool */
+        .calendar-range-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 20px;
+            margin-bottom: 18px;
+        }
+
+        .calendar-range-select-pair {
+            display: grid;
+            grid-template-columns: 1.5fr 1fr;
+            gap: 10px;
+        }
+
+        .calendar-range-summary {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 14px 18px;
+            border-radius: 12px;
+            background: rgba(197, 160, 89, 0.1);
+            border: 1px solid rgba(197, 160, 89, 0.3);
+            margin-bottom: 18px;
+            font-size: 0.9rem;
+        }
+
+        .calendar-range-notice {
+            padding: 10px 14px;
+            border-radius: 10px;
+            font-size: 0.85rem;
+            margin-bottom: 16px;
+            display: none;
+        }
+
+        .calendar-range-notice.warning {
+            display: block;
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.38);
+            color: #fbbf24;
+        }
+
+        .calendar-range-notice.error {
+            display: block;
+            background: rgba(220, 38, 38, 0.16);
+            border: 1px solid rgba(220, 38, 38, 0.4);
+            color: #f87171;
+        }
+
+        @media (max-width: 700px) {
+            .calendar-range-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
         /* Status Badges */
         .status-badge {
             display: inline-block;
@@ -1685,7 +1741,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
                         <div>
                             <h2 style="font-family: 'Playfair Display', serif; font-size: 1.6rem; color: var(--accent-gold); margin: 0 0 5px 0;">Property Administration</h2>
-                            <p style="color: var(--text-muted); margin: 0; font-size: 0.9rem;">Review stay requests, manage applications, roster hierarchy, and block calendar dates.</p>
+                            <p style="color: var(--text-muted); margin: 0; font-size: 0.9rem;">Review stay requests, manage applications, roster hierarchy, configure the calendar date range, and block dates.</p>
                         </div>
                         <div style="display: flex; gap: 10px;">
                             <span id="adminPendingStaysBadge" class="status-badge pending">0 Pending Stays</span>
@@ -1755,6 +1811,51 @@
                             </form>
                         </div>
                     </div>
+                </div>
+
+                <!-- Calendar Date Range Configuration (Admin Only) -->
+                <div class="admin-card">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                        <h3 style="font-family: 'Playfair Display', serif; font-size: 1.3rem; color: var(--accent-gold); margin: 0;">🗓️ Calendar Date Range Settings</h3>
+                        <span id="adminCalRangeBadge" class="status-badge" style="background: rgba(197, 160, 89, 0.25); color: var(--accent-gold); border: 1px solid rgba(197, 160, 89, 0.4);">24 Months</span>
+                    </div>
+                    <p style="font-size: 0.88rem; color: var(--text-muted); margin-top: 0; margin-bottom: 18px;">
+                        Change the starting and ending months shown on the reservation calendar and admin date-blocking tool. Updates take effect immediately and sync across devices.
+                    </p>
+
+                    <div class="calendar-range-summary">
+                        <div>
+                            <span style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: var(--accent-gold); font-weight: 600; display: block;">Active Calendar Window</span>
+                            <strong id="adminCalRangeActiveText">September 2026 – August 2028</strong>
+                        </div>
+                        <span id="adminCalRangeDatesText" style="font-size: 0.85rem; color: var(--text-muted);">2026-09-01 to 2028-08-31</span>
+                    </div>
+
+                    <form id="adminCalRangeForm" onsubmit="handleSaveCalendarRange(event)">
+                        <div class="calendar-range-grid">
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label for="adminCalStartMonth">Starting Month</label>
+                                <div class="calendar-range-select-pair">
+                                    <select id="adminCalStartMonth" class="form-control" aria-label="Starting Month" onchange="updateAdminCalendarRangePreview()"></select>
+                                    <select id="adminCalStartYear" class="form-control" aria-label="Starting Year" onchange="updateAdminCalendarRangePreview()"></select>
+                                </div>
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label for="adminCalEndMonth">Ending Month</label>
+                                <div class="calendar-range-select-pair">
+                                    <select id="adminCalEndMonth" class="form-control" aria-label="Ending Month" onchange="updateAdminCalendarRangePreview()"></select>
+                                    <select id="adminCalEndYear" class="form-control" aria-label="Ending Year" onchange="updateAdminCalendarRangePreview()"></select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="adminCalRangeNotice" class="calendar-range-notice" role="status" aria-live="polite"></div>
+
+                        <div style="display: flex; gap: 12px; align-items: center; justify-content: flex-end; flex-wrap: wrap;">
+                            <button type="button" class="btn-sm" onclick="resetAdminCalendarRangeInputs()">Revert Selection</button>
+                            <button type="submit" id="adminCalRangeSaveBtn" class="btn-primary" style="width: auto; margin-top: 0; padding: 11px 24px;">Update Calendar Range</button>
+                        </div>
+                    </form>
                 </div>
 
                 <!-- Pending Member Applications -->
@@ -1944,33 +2045,109 @@
     <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
     <script src="email-config.js?v=2.3"></script>
 
-    <script src="portal.js?v=2.4"></script>
+    <script src="portal.js?v=2.5"></script>
     <script>
-        let currentMonthIdx = 0; // 0 = Sept 2026
+        let currentMonthIdx = 0;
         let adminBlockMonthIdx = 0;
-        const months = PortalCalendar.getMonths();
+        let months = PortalCalendar.getMonths();
+        let lastSyncedCalendarRangeKey = '';
         let selectedStart = null;
         let selectedEnd = null;
         let adminBlockStart = null;
         let adminBlockEnd = null;
 
+        const CALENDAR_MONTH_NAMES = [
+            'January', 'February', 'March', 'April', 'May', 'June',
+            'July', 'August', 'September', 'October', 'November', 'December'
+        ];
+
+        function resolvePreservedMonthIdx(oldMonths, oldIdx, newMonths) {
+            if (!newMonths.length) return 0;
+            const prev = oldMonths && oldMonths[oldIdx];
+            if (!prev) return 0;
+            const foundIdx = newMonths.findIndex(m => m.year === prev.year && m.month === prev.month);
+            if (foundIdx !== -1) return foundIdx;
+            const prevKey = `${prev.year}-${String(prev.month + 1).padStart(2, '0')}`;
+            return prevKey < newMonths[0].key ? 0 : newMonths.length - 1;
+        }
+
+        function syncDateInputBounds(range) {
+            const inputIds = [
+                'reqStartDate',
+                'reqEndDate',
+                'adminBlockStart',
+                'adminBlockEnd',
+                'modStartDate',
+                'modEndDate'
+            ];
+            inputIds.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) {
+                    el.min = range.startDate;
+                    el.max = range.endDate;
+                }
+            });
+
+            if (selectedStart && (selectedStart < range.startDate || selectedStart > range.endDate)) {
+                selectedStart = null;
+                const el = document.getElementById('reqStartDate');
+                if (el) el.value = '';
+            }
+            if (selectedEnd && (selectedEnd < range.startDate || selectedEnd > range.endDate)) {
+                selectedEnd = null;
+                const el = document.getElementById('reqEndDate');
+                if (el) el.value = '';
+            }
+            if (adminBlockStart && (adminBlockStart < range.startDate || adminBlockStart > range.endDate)) {
+                adminBlockStart = null;
+                const el = document.getElementById('adminBlockStart');
+                if (el) el.value = '';
+            }
+            if (adminBlockEnd && (adminBlockEnd < range.startDate || adminBlockEnd > range.endDate)) {
+                adminBlockEnd = null;
+                const el = document.getElementById('adminBlockEnd');
+                if (el) el.value = '';
+            }
+        }
+
+        function refreshCalendarRangeUI(syncAdminControls = false) {
+            const oldMonths = months;
+            const range = PortalCalendar.getRange();
+            const rangeKey = `${range.startMonth}|${range.endMonth}`;
+            const rangeChanged = rangeKey !== lastSyncedCalendarRangeKey;
+            lastSyncedCalendarRangeKey = rangeKey;
+
+            months = PortalCalendar.getMonths();
+            currentMonthIdx = resolvePreservedMonthIdx(oldMonths, currentMonthIdx, months);
+            adminBlockMonthIdx = resolvePreservedMonthIdx(oldMonths, adminBlockMonthIdx, months);
+
+            syncDateInputBounds(range);
+            populateMonthDropdown();
+            populateAdminBlockMonthDropdown();
+
+            if (syncAdminControls || rangeChanged) {
+                renderAdminCalendarRangeTool();
+            }
+        }
+
         // Real-time multi-device cloud synchronization listener
         window.onPortalCloudSync = function(cloudData) {
             console.log('[FIREBASE] Real-time cloud sync received, refreshing portal views...');
+            refreshCalendarRangeUI(false);
             const user = PortalAuth.getCurrentUser();
             if (user) {
                 renderCalendar();
                 renderMyRequests();
                 renderGuestbook();
                 if (isUserAdmin(user)) {
-                    renderAdminSection();
+                    renderAdminSection(false);
                 }
             }
         };
 
         document.addEventListener('DOMContentLoaded', () => {
+            refreshCalendarRangeUI(true);
             initAuth();
-            populateMonthDropdown();
         });
 
         function isUserAdmin(user) {
@@ -2020,6 +2197,7 @@
                 document.getElementById('profEmail').value = user.email || '';
                 document.getElementById('profPhone').value = user.phone || '';
 
+                refreshCalendarRangeUI(true);
                 renderCalendar();
                 renderMyRequests();
                 renderGuestbook();
@@ -2094,13 +2272,15 @@
 
         function populateMonthDropdown() {
             const select = document.getElementById('monthSelect');
-            select.innerHTML = '';
+            if (!select) return;
+            select.replaceChildren();
             months.forEach((m, idx) => {
                 const opt = document.createElement('option');
                 opt.value = idx;
-                opt.innerText = m.name;
+                opt.textContent = m.name;
                 select.appendChild(opt);
             });
+            select.value = currentMonthIdx;
         }
 
         function jumpToMonth(idx) {
@@ -2149,8 +2329,10 @@
         }
 
         function renderCalendar() {
+            if (!months.length) return;
+            if (currentMonthIdx < 0 || currentMonthIdx >= months.length) currentMonthIdx = 0;
             const m = months[currentMonthIdx];
-            document.getElementById('calMonthTitle').innerText = m.name;
+            document.getElementById('calMonthTitle').textContent = m.name;
             document.getElementById('monthSelect').value = currentMonthIdx;
 
             const grid = document.getElementById('calGrid');
@@ -2591,26 +2773,166 @@
         }
 
         // ADMINISTRATION SECTION
-        function renderAdminSection() {
+        function renderAdminSection(syncRangeInputs = true) {
             const user = PortalAuth.getCurrentUser();
             if (!isUserAdmin(user)) return;
 
             populateAdminBlockMonthDropdown();
             renderAdminBlockCalendar();
+            if (syncRangeInputs) {
+                renderAdminCalendarRangeTool();
+            } else {
+                updateAdminCalendarRangeSummary();
+            }
             renderAdminPendingStays();
             renderAdminPendingApps();
             renderAdminMembersTable();
             renderAdminReservationsTable();
         }
 
+        function populateCalendarRangeSelects(range) {
+            const startMonthEl = document.getElementById('adminCalStartMonth');
+            const startYearEl = document.getElementById('adminCalStartYear');
+            const endMonthEl = document.getElementById('adminCalEndMonth');
+            const endYearEl = document.getElementById('adminCalEndYear');
+            if (!startMonthEl || !startYearEl || !endMonthEl || !endYearEl) return;
+
+            const fillMonthSelect = (selectEl) => {
+                selectEl.replaceChildren();
+                CALENDAR_MONTH_NAMES.forEach((label, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = String(idx + 1).padStart(2, '0');
+                    opt.textContent = label;
+                    selectEl.appendChild(opt);
+                });
+            };
+
+            const minYear = Math.min(2025, range.startYear);
+            const maxYear = Math.max(2035, range.endYear);
+            const fillYearSelect = (selectEl) => {
+                selectEl.replaceChildren();
+                for (let y = minYear; y <= maxYear; y++) {
+                    const opt = document.createElement('option');
+                    opt.value = String(y);
+                    opt.textContent = String(y);
+                    selectEl.appendChild(opt);
+                }
+            };
+
+            fillMonthSelect(startMonthEl);
+            fillMonthSelect(endMonthEl);
+            fillYearSelect(startYearEl);
+            fillYearSelect(endYearEl);
+
+            startMonthEl.value = String(range.startMonthIndex + 1).padStart(2, '0');
+            startYearEl.value = String(range.startYear);
+            endMonthEl.value = String(range.endMonthIndex + 1).padStart(2, '0');
+            endYearEl.value = String(range.endYear);
+        }
+
+        function updateAdminCalendarRangeSummary() {
+            const range = PortalCalendar.getRange();
+            const activeText = document.getElementById('adminCalRangeActiveText');
+            const datesText = document.getElementById('adminCalRangeDatesText');
+            const badge = document.getElementById('adminCalRangeBadge');
+
+            if (activeText) activeText.textContent = `${range.startLabel} – ${range.endLabel}`;
+            if (datesText) datesText.textContent = `${range.startDate} to ${range.endDate}`;
+            if (badge) badge.textContent = `${range.monthCount} ${range.monthCount === 1 ? 'Month' : 'Months'}`;
+        }
+
+        function renderAdminCalendarRangeTool() {
+            const user = PortalAuth.getCurrentUser();
+            if (!isUserAdmin(user)) return;
+
+            const range = PortalCalendar.getRange();
+            populateCalendarRangeSelects(range);
+            updateAdminCalendarRangeSummary();
+            updateAdminCalendarRangePreview();
+        }
+
+        function getSelectedAdminCalendarRange() {
+            const sm = document.getElementById('adminCalStartMonth');
+            const sy = document.getElementById('adminCalStartYear');
+            const em = document.getElementById('adminCalEndMonth');
+            const ey = document.getElementById('adminCalEndYear');
+            if (!sm || !sy || !em || !ey) return null;
+            return {
+                startMonth: `${sy.value}-${sm.value}`,
+                endMonth: `${ey.value}-${em.value}`
+            };
+        }
+
+        function updateAdminCalendarRangePreview() {
+            const selected = getSelectedAdminCalendarRange();
+            const notice = document.getElementById('adminCalRangeNotice');
+            const saveBtn = document.getElementById('adminCalRangeSaveBtn');
+            if (!selected || !notice || !saveBtn) return;
+
+            if (selected.startMonth > selected.endMonth) {
+                notice.className = 'calendar-range-notice error';
+                notice.textContent = 'Ending month must be the same as or after the starting month.';
+                saveBtn.disabled = true;
+                saveBtn.style.opacity = '0.55';
+                saveBtn.style.cursor = 'not-allowed';
+                return;
+            }
+
+            saveBtn.disabled = false;
+            saveBtn.style.opacity = '1';
+            saveBtn.style.cursor = 'pointer';
+
+            const outsideCount = PortalCalendar.countEventsOutsideRange(selected.startMonth, selected.endMonth);
+            if (outsideCount > 0) {
+                notice.className = 'calendar-range-notice warning';
+                notice.textContent = `Note: ${outsideCount} existing ${outsideCount === 1 ? 'booking or request falls' : 'bookings or requests fall'} outside this window. Existing records are preserved and remain visible in the reservations list.`;
+            } else {
+                notice.className = 'calendar-range-notice';
+                notice.textContent = '';
+            }
+        }
+
+        function resetAdminCalendarRangeInputs() {
+            renderAdminCalendarRangeTool();
+        }
+
+        async function handleSaveCalendarRange(e) {
+            e.preventDefault();
+            const user = PortalAuth.getCurrentUser();
+            if (!isUserAdmin(user)) {
+                showToast('Administrator permissions are required.');
+                return;
+            }
+
+            const selected = getSelectedAdminCalendarRange();
+            if (!selected) return;
+
+            const saveBtn = document.getElementById('adminCalRangeSaveBtn');
+            if (saveBtn) saveBtn.disabled = true;
+
+            const res = await PortalCalendar.setRange(selected.startMonth, selected.endMonth);
+
+            if (saveBtn) saveBtn.disabled = false;
+
+            if (res.success) {
+                refreshCalendarRangeUI(true);
+                renderCalendar();
+                renderAdminBlockCalendar();
+                showToast(`Calendar range updated: ${res.range.startLabel} – ${res.range.endLabel}`);
+            } else {
+                showToast(res.message || 'Unable to update calendar range.');
+                updateAdminCalendarRangePreview();
+            }
+        }
+
         function populateAdminBlockMonthDropdown() {
             const select = document.getElementById('adminBlockMonthSelect');
             if (!select) return;
-            select.innerHTML = '';
+            select.replaceChildren();
             months.forEach((m, idx) => {
                 const opt = document.createElement('option');
                 opt.value = idx;
-                opt.innerText = m.name;
+                opt.textContent = m.name;
                 select.appendChild(opt);
             });
             select.value = adminBlockMonthIdx;
@@ -2668,13 +2990,15 @@
         }
 
         function renderAdminBlockCalendar() {
+            if (!months.length) return;
+            if (adminBlockMonthIdx < 0 || adminBlockMonthIdx >= months.length) adminBlockMonthIdx = 0;
             const m = months[adminBlockMonthIdx];
             const title = document.getElementById('adminBlockCalTitle');
             const select = document.getElementById('adminBlockMonthSelect');
             const grid = document.getElementById('adminBlockCalGrid');
 
             if (!grid || !title) return;
-            title.innerText = m.name;
+            title.textContent = m.name;
             if (select) select.value = adminBlockMonthIdx;
 
             grid.innerHTML = '';

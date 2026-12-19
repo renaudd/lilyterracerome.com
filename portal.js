@@ -1,8 +1,14 @@
 // Portal Data & Logic Engine for Gigliopad / Lily Terrace
-// Manages Members, Calendar (Sept 2026 - Aug 2028), Requests, Admin, Role Hierarchy, and Cryptographic Security
+// Manages Members, Calendar (Configurable Range), Requests, Admin, Role Hierarchy, and Cryptographic Security
 
 const STORAGE_KEY = 'roma_portal_db_v1';
 const SESSION_KEY = 'roma_portal_session_v1';
+
+const DEFAULT_CALENDAR_START_MONTH = '2026-09';
+const DEFAULT_CALENDAR_END_MONTH = '2028-08';
+const CALENDAR_MIN_YEAR = 2020;
+const CALENDAR_MAX_YEAR = 2100;
+const CALENDAR_MAX_MONTH_SPAN = 240; // Max 20-year span
 
 // Cryptographic Password & Security Utility
 const PortalCrypto = {
@@ -179,7 +185,11 @@ const INITIAL_DB = {
         }
     ],
     guestbook: [],
-    emailOutbox: []
+    emailOutbox: [],
+    calendarRange: {
+        startMonth: DEFAULT_CALENDAR_START_MONTH,
+        endMonth: DEFAULT_CALENDAR_END_MONTH
+    }
 };
 
 // Safe Deep-Clone & Normalization Helpers
@@ -193,13 +203,43 @@ function toArray(val) {
     return [];
 }
 
+function isValidMonthKey(val) {
+    if (typeof val !== 'string') return false;
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(val.trim());
+    if (!match) return false;
+    const year = parseInt(match[1], 10);
+    return year >= CALENDAR_MIN_YEAR && year <= CALENDAR_MAX_YEAR;
+}
+
+function getMonthSpanCount(startMonth, endMonth) {
+    const [sy, sm] = startMonth.split('-').map(Number);
+    const [ey, em] = endMonth.split('-').map(Number);
+    return (ey - sy) * 12 + (em - sm) + 1;
+}
+
+function normalizeCalendarRange(rawRange) {
+    const fallback = {
+        startMonth: DEFAULT_CALENDAR_START_MONTH,
+        endMonth: DEFAULT_CALENDAR_END_MONTH
+    };
+    if (!rawRange || typeof rawRange !== 'object') return fallback;
+    const startMonth = typeof rawRange.startMonth === 'string' ? rawRange.startMonth.trim() : '';
+    const endMonth = typeof rawRange.endMonth === 'string' ? rawRange.endMonth.trim() : '';
+    if (!isValidMonthKey(startMonth) || !isValidMonthKey(endMonth)) return fallback;
+    if (startMonth > endMonth) return fallback;
+    const span = getMonthSpanCount(startMonth, endMonth);
+    if (span < 1 || span > CALENDAR_MAX_MONTH_SPAN) return fallback;
+    return { startMonth, endMonth };
+}
+
 function createEmptyDB() {
     return {
         users: [],
         pendingMembers: [],
         events: [],
         guestbook: [],
-        emailOutbox: []
+        emailOutbox: [],
+        calendarRange: normalizeCalendarRange(null)
     };
 }
 
@@ -210,7 +250,8 @@ function normalizePortalDB(raw) {
         pendingMembers: toArray(raw.pendingMembers),
         events: toArray(raw.events),
         guestbook: toArray(raw.guestbook),
-        emailOutbox: toArray(raw.emailOutbox)
+        emailOutbox: toArray(raw.emailOutbox),
+        calendarRange: normalizeCalendarRange(raw.calendarRange)
     };
 }
 
@@ -777,24 +818,118 @@ const PortalAuth = {
     }
 };
 
-// Calendar Service (September 2026 to August 2028)
+// Calendar Service (Configurable Date Range; Default: September 2026 to August 2028)
 const PortalCalendar = {
-    START_DATE: '2026-09-01',
-    END_DATE: '2028-08-31',
+    DEFAULT_START_MONTH: DEFAULT_CALENDAR_START_MONTH,
+    DEFAULT_END_MONTH: DEFAULT_CALENDAR_END_MONTH,
 
-    getMonths() {
+    get START_DATE() {
+        return this.getRange().startDate;
+    },
+
+    get END_DATE() {
+        return this.getRange().endDate;
+    },
+
+    getLastDayOfMonth(year, month1Based) {
+        return new Date(year, month1Based, 0).getDate();
+    },
+
+    formatMonthLabel(year, month0Based) {
+        return new Date(year, month0Based, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    },
+
+    formatDateHuman(dateStr) {
+        const d = this.parseDate(dateStr);
+        return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+    },
+
+    getRange(db = null) {
+        if (!db) db = PortalDB.get();
+        const normalized = normalizeCalendarRange(db && db.calendarRange);
+        const [startYear, startMonthNum] = normalized.startMonth.split('-').map(Number);
+        const [endYear, endMonthNum] = normalized.endMonth.split('-').map(Number);
+        const lastDay = this.getLastDayOfMonth(endYear, endMonthNum);
+        const startDate = `${startYear}-${String(startMonthNum).padStart(2, '0')}-01`;
+        const endDate = `${endYear}-${String(endMonthNum).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+        return {
+            startMonth: normalized.startMonth,
+            endMonth: normalized.endMonth,
+            startYear,
+            startMonthIndex: startMonthNum - 1,
+            endYear,
+            endMonthIndex: endMonthNum - 1,
+            startDate,
+            endDate,
+            startLabel: this.formatMonthLabel(startYear, startMonthNum - 1),
+            endLabel: this.formatMonthLabel(endYear, endMonthNum - 1),
+            monthCount: getMonthSpanCount(normalized.startMonth, normalized.endMonth)
+        };
+    },
+
+    async setRange(startMonth, endMonth) {
+        // TODO(security): Enforce server-side RBAC via Firebase Auth custom claims or a backend API;
+        // Firebase Realtime Database currently uses anonymous auth with client-side admin verification.
+        const adminUser = PortalAuth.requireAdmin();
+        if (!adminUser) {
+            return { success: false, message: 'Administrator permissions are required to update the calendar date range.' };
+        }
+
+        if (!(await PortalFirebase.ensureSynced())) {
+            return { success: false, message: 'Unable to connect to the cloud database. Please try again.' };
+        }
+
+        const cleanStart = typeof startMonth === 'string' ? startMonth.trim() : '';
+        const cleanEnd = typeof endMonth === 'string' ? endMonth.trim() : '';
+
+        if (!isValidMonthKey(cleanStart) || !isValidMonthKey(cleanEnd)) {
+            return { success: false, message: `Please select valid months between ${CALENDAR_MIN_YEAR} and ${CALENDAR_MAX_YEAR}.` };
+        }
+
+        if (cleanStart > cleanEnd) {
+            return { success: false, message: 'Ending month must be the same as or after the starting month.' };
+        }
+
+        const span = getMonthSpanCount(cleanStart, cleanEnd);
+        if (span > CALENDAR_MAX_MONTH_SPAN) {
+            return { success: false, message: `Calendar range cannot exceed ${CALENDAR_MAX_MONTH_SPAN} months (20 years).` };
+        }
+
+        const db = PortalDB.get();
+        db.calendarRange = { startMonth: cleanStart, endMonth: cleanEnd };
+
+        if (!PortalDB.save(db)) {
+            return { success: false, message: 'Unable to save calendar range while cloud sync is pending. Please try again.' };
+        }
+
+        return { success: true, range: this.getRange(db) };
+    },
+
+    countEventsOutsideRange(startMonth, endMonth, db = null) {
+        if (!isValidMonthKey(startMonth) || !isValidMonthKey(endMonth) || startMonth > endMonth) return 0;
+        if (!db) db = PortalDB.get();
+        const [sy, sm] = startMonth.split('-').map(Number);
+        const [ey, em] = endMonth.split('-').map(Number);
+        const startDate = `${sy}-${String(sm).padStart(2, '0')}-01`;
+        const endDate = `${ey}-${String(em).padStart(2, '0')}-${String(this.getLastDayOfMonth(ey, em)).padStart(2, '0')}`;
+        return db.events.filter(
+            e => (e.status === 'reserved' || e.status === 'pending') && (e.startDate < startDate || e.endDate > endDate)
+        ).length;
+    },
+
+    getMonths(db = null) {
+        const range = this.getRange(db);
         const months = [];
-        let curYear = 2026;
-        let curMonth = 8; // September (0-indexed: 8)
+        let curYear = range.startYear;
+        let curMonth = range.startMonthIndex;
 
-        while (true) {
+        while (curYear < range.endYear || (curYear === range.endYear && curMonth <= range.endMonthIndex)) {
             months.push({
                 year: curYear,
                 month: curMonth,
-                name: new Date(curYear, curMonth, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })
+                key: `${curYear}-${String(curMonth + 1).padStart(2, '0')}`,
+                name: this.formatMonthLabel(curYear, curMonth)
             });
-
-            if (curYear === 2028 && curMonth === 7) break; // August 2028
 
             curMonth++;
             if (curMonth > 11) {
@@ -819,8 +954,9 @@ const PortalCalendar = {
 
     getDateStatus(dateStr, db = null) {
         if (!db) db = PortalDB.get();
+        const range = this.getRange(db);
 
-        if (dateStr < this.START_DATE || dateStr > this.END_DATE) {
+        if (dateStr < range.startDate || dateStr > range.endDate) {
             return { status: 'out-of-range', event: null };
         }
 
@@ -870,8 +1006,9 @@ const PortalCalendar = {
         const user = db.users.find(u => u.id === userId);
         if (!user) return { success: false, message: 'Member not found' };
 
-        if (startDate < this.START_DATE || endDate > this.END_DATE) {
-            return { success: false, message: 'Dates must be between September 1, 2026 and August 31, 2028.' };
+        const range = this.getRange(db);
+        if (startDate < range.startDate || endDate > range.endDate) {
+            return { success: false, message: `Dates must be between ${this.formatDateHuman(range.startDate)} and ${this.formatDateHuman(range.endDate)}.` };
         }
 
         if (startDate > endDate) {
@@ -923,8 +1060,9 @@ const PortalCalendar = {
             return { success: false, message: 'Permission denied' };
         }
 
-        if (newStartDate < this.START_DATE || newEndDate > this.END_DATE) {
-            return { success: false, message: 'Dates must be between September 1, 2026 and August 31, 2028.' };
+        const range = this.getRange(db);
+        if (newStartDate < range.startDate || newEndDate > range.endDate) {
+            return { success: false, message: `Dates must be between ${this.formatDateHuman(range.startDate)} and ${this.formatDateHuman(range.endDate)}.` };
         }
 
         if (newStartDate > newEndDate) {
@@ -1023,9 +1161,10 @@ const PortalCalendar = {
 
     unilateralBlock(startDate, endDate, reason, guestName = 'Reserved Block') {
         const db = PortalDB.get();
+        const range = this.getRange(db);
 
-        if (startDate < this.START_DATE || endDate > this.END_DATE) {
-            return { success: false, message: 'Dates must be between September 1, 2026 and August 31, 2028.' };
+        if (startDate < range.startDate || endDate > range.endDate) {
+            return { success: false, message: `Dates must be between ${this.formatDateHuman(range.startDate)} and ${this.formatDateHuman(range.endDate)}.` };
         }
 
         if (startDate > endDate) {
